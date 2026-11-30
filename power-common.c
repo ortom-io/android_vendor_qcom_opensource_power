@@ -105,7 +105,7 @@ int fb_idle_open(void) {
         if (fd >= 0)
             return fd;
     }
-    ALOGE("Unable to open fb idle state path (%d)", errno);
+    ALOGI("No fb idle state node found, using timed interaction boost");
     return -1;
 }
 
@@ -218,6 +218,7 @@ void power_init() {
 
     int fd = fb_idle_open();
     if (fd < 0) {
+        mState = INTERACTION_STATE_TIMED;
         pthread_mutex_unlock(&interaction_lock);
         return;
     }
@@ -254,14 +255,31 @@ void process_interaction_hint(void* data) {
     clock_gettime(CLOCK_MONOTONIC, &cur_boost_timespec);
 
     elapsed_time = calc_timespan_us(s_previous_boost_timespec, cur_boost_timespec);
-    if (mState == INTERACTION_STATE_UNINITIALIZED) {
-        // don't hint if it's been less than 250ms since last boost
-        // also detect if we're doing anything resembling a fling
-        // support additional boosting in case of flings
-        if (elapsed_time < 250000 && duration <= kMinInteractiveDuration) {
-            pthread_mutex_unlock(&interaction_lock);
-            return;
+    if (mState == INTERACTION_STATE_UNINITIALIZED || mState == INTERACTION_STATE_TIMED) {
+        if (CHECK_HANDLE(prev_interaction_handle)) {
+            long long elapsed_ms = (elapsed_time > 0) ? (elapsed_time / 1000) : 0;
+            long long remaining_ms =
+                    (s_previous_duration > elapsed_ms) ? (s_previous_duration - elapsed_ms) : 0;
+
+            // Avoid redundant per-frame IPC while still extending active scrolls/flings smoothly.
+            if (remaining_ms > 0 && duration <= remaining_ms + 200) {
+                pthread_mutex_unlock(&interaction_lock);
+                return;
+            }
         }
+
+        s_previous_boost_timespec = cur_boost_timespec;
+        s_previous_duration = duration;
+
+        int interaction_handle =
+                process_boost(VENDOR_HINT_SCROLL_BOOST, duration, SCROLL_VERTICAL);
+
+        if (interaction_handle != prev_interaction_handle) {
+            release_boost(prev_interaction_handle);
+        }
+        prev_interaction_handle = interaction_handle;
+        pthread_mutex_unlock(&interaction_lock);
+        return;
     }
 
     if (mState != INTERACTION_STATE_IDLE && duration <= s_previous_duration) {
@@ -276,16 +294,6 @@ void process_interaction_hint(void* data) {
 
     s_previous_boost_timespec = cur_boost_timespec;
     s_previous_duration = duration;
-
-    if (mState == INTERACTION_STATE_UNINITIALIZED) {
-        int interaction_handle =
-                process_boost(VENDOR_HINT_SCROLL_BOOST, duration, SCROLL_VERTICAL);
-
-        release_boost(prev_interaction_handle);
-        prev_interaction_handle = interaction_handle;
-        pthread_mutex_unlock(&interaction_lock);
-        return;
-    }
 
     if (mState == INTERACTION_STATE_WAITING)
         abortWaitLocked();

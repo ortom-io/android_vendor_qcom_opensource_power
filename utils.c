@@ -268,7 +268,7 @@ int perf_hint_enable_with_type(int hint_id, int duration, int type) {
 
     if (qcopt_handle) {
         if (perf_hint) {
-            lock_handle = perf_hint(hint_id, NULL, duration, type);
+            lock_handle = perf_hint(hint_id, pkg, duration, type);
             if (lock_handle == -1) ALOGE("Failed to acquire lock.");
         }
     }
